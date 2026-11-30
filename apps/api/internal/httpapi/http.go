@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"slices"
@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"github.com/gogf/gf/v2/net/ghttp"
+	"github.com/gogf/gf/v2/os/glog"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shyun-cc/shw-gf-lib/response"
+	"github.com/shyun-cc/shw-gf-lib/tracex"
 
 	"github.com/shyun-cc/half-km/apps/api/internal/dbtx"
 	"github.com/shyun-cc/half-km/apps/api/internal/module/delivery"
@@ -79,7 +81,7 @@ func bind[I any, O any](api API, server *ghttp.Server, route string, roles []str
 		p, ok := api.auth.authenticate(r.Header.Get("Authorization"))
 		if !ok {
 			r.Response.Header().Set("WWW-Authenticate", "Bearer")
-			fail(r, http.StatusUnauthorized, "authentication required")
+			Fail(r, http.StatusUnauthorized, "authentication required")
 			return
 		}
 		if !slices.Contains(roles, p.Role) {
@@ -90,7 +92,7 @@ func bind[I any, O any](api API, server *ghttp.Server, route string, roles []str
 		if _, noBody := any(input).(empty); !noBody {
 			kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if err != nil || kind != "application/json" {
-				fail(r, http.StatusUnsupportedMediaType, "expected application/json")
+				Fail(r, http.StatusUnsupportedMediaType, "expected application/json")
 				return
 			}
 			r.Body = http.MaxBytesReader(r.Response.RawWriter(), r.Body, 64<<10)
@@ -99,7 +101,7 @@ func bind[I any, O any](api API, server *ghttp.Server, route string, roles []str
 			if err := decodeObject(decoder, &input); err != nil {
 				var size *http.MaxBytesError
 				if errors.As(err, &size) {
-					fail(r, http.StatusRequestEntityTooLarge, "request body too large")
+					Fail(r, http.StatusRequestEntityTooLarge, "request body too large")
 					return
 				}
 				replyError(r, dbtx.ErrInvalid)
@@ -138,7 +140,26 @@ func decodeObject[T any](d *json.Decoder, result *T) error {
 	return nil
 }
 
-func fail(r *ghttp.Request, status int, message string) {
+// Recover returns a traced error if GoFrame caught a panic in a request handler.
+func Recover(r *ghttp.Request) {
+	r.Middleware.Next()
+	if r.GetError() != nil {
+		r.SetError(nil)
+		r.Response.ClearBuffer()
+		Fail(r, http.StatusInternalServerError, "operation failed", "handlerPanic", true)
+	}
+}
+
+// Fail logs a sanitized error and returns it using the same request trace.
+func Fail(r *ghttp.Request, status int, message string, fields ...any) {
+	ctx, _ := tracex.Ensure(r.Context())
+	r.SetCtx(ctx)
+	values := append([]any{message, "status", status}, fields...)
+	if status >= http.StatusInternalServerError {
+		glog.Error(ctx, values...)
+	} else {
+		glog.Warning(ctx, values...)
+	}
 	r.Response.WriteHeader(status)
 	response.Error(r, message, status)
 }
@@ -147,25 +168,22 @@ func replyError(r *ghttp.Request, err error) {
 	var pg *pgconn.PgError
 	switch {
 	case errors.Is(err, dbtx.ErrDenied), errors.Is(err, delivery.ErrPickupDenied):
-		fail(r, http.StatusForbidden, "operation not permitted")
+		Fail(r, http.StatusForbidden, "operation not permitted")
 	case errors.Is(err, sql.ErrNoRows):
-		fail(r, http.StatusNotFound, "resource unavailable")
+		Fail(r, http.StatusNotFound, "resource unavailable")
 	case errors.Is(err, dbtx.ErrInvalid):
-		fail(r, http.StatusBadRequest, "invalid request")
+		Fail(r, http.StatusBadRequest, "invalid request")
 	case errors.Is(err, dbtx.ErrConflict), errors.Is(err, payment.ErrConflict), errors.Is(err, delivery.ErrAlreadyRedeemed):
-		fail(r, http.StatusConflict, "operation conflicts with current state")
+		Fail(r, http.StatusConflict, "operation conflicts with current state")
 	case errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "22") || pg.Code == "23514" || pg.Code == "23502"):
-		fail(r, http.StatusBadRequest, "invalid request")
+		Fail(r, http.StatusBadRequest, "invalid request", "sqlstate", pg.Code)
 	case errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "23") || pg.Code == "40001" || pg.Code == "40P01"):
-		fail(r, http.StatusConflict, "operation conflicts with current state")
+		Fail(r, http.StatusConflict, "operation conflicts with current state", "sqlstate", pg.Code)
 	case errors.Is(err, context.DeadlineExceeded):
-		fail(r, http.StatusServiceUnavailable, "operation timed out")
+		Fail(r, http.StatusServiceUnavailable, "operation timed out")
+	case errors.As(err, &pg):
+		Fail(r, http.StatusInternalServerError, "operation failed", "sqlstate", pg.Code)
 	default:
-		if errors.As(err, &pg) {
-			log.Printf("business database operation failed (SQLSTATE %s)", pg.Code)
-		} else {
-			log.Printf("business operation failed (%T)", err)
-		}
-		fail(r, http.StatusInternalServerError, "operation failed")
+		Fail(r, http.StatusInternalServerError, "operation failed", "errorType", fmt.Sprintf("%T", err))
 	}
 }

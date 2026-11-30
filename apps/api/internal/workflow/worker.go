@@ -4,17 +4,21 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log"
+	"fmt"
 	"time"
 
+	"github.com/gogf/gf/v2/os/glog"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shyun-cc/half-km/apps/api/internal/dbtx"
 	"github.com/shyun-cc/half-km/apps/api/internal/module/groupbuy"
 	"github.com/shyun-cc/half-km/apps/api/internal/module/order"
 	"github.com/shyun-cc/half-km/apps/api/internal/module/payment"
+	"github.com/shyun-cc/shw-gf-lib/tracex"
 )
 
 func RunWorker(ctx context.Context, db *sql.DB) {
+	ctx = tracex.New(ctx)
+	glog.Info(ctx, "starting workflow worker")
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -22,13 +26,13 @@ func RunWorker(ctx context.Context, db *sql.DB) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
+			pass, cancel := context.WithTimeout(tracex.New(ctx), 20*time.Second)
 			if err := Sweep(pass, db); err != nil && ctx.Err() == nil {
 				var pg *pgconn.PgError
 				if errors.As(err, &pg) {
-					log.Printf("workflow sweep failed (SQLSTATE %s)", pg.Code)
+					glog.Error(pass, "workflow sweep failed", "sqlstate", pg.Code)
 				} else {
-					log.Printf("workflow sweep failed (%T)", err)
+					glog.Error(pass, "workflow sweep failed", "errorType", fmt.Sprintf("%T", err))
 				}
 			}
 			cancel()

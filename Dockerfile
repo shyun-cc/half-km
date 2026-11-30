@@ -10,6 +10,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY apps/api ./apps/api
+COPY migrations ./migrations
 RUN CGO_ENABLED=0 go build -trimpath -o /out/half-km ./apps/api
 
 FROM debian:bookworm-slim

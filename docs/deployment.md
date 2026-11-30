@@ -17,20 +17,20 @@ title: 部署指南
 
 ### 升级里程碑 1 的实例
 
-先备份 PostgreSQL。在运行中的 Compose 数据库上应用第二个迁移，然后重新启动 API。
+先备份 PostgreSQL。在运行中的 Compose 数据库上应用第二个迁移，然后重新启动 API。迁移命令将启动、执行结果和错误写为带 `id` 的单行 JSON。
 
 ```sh
 docker compose stop api
-docker compose exec -T db psql -U halfkm -d halfkm -v ON_ERROR_STOP=1 < migrations/0002_core_workflows.sql
+docker compose run --rm --no-deps --build api migrate 0002_core_workflows.sql
 docker compose up --build -d
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-使用独立的新数据库时，从仓库根目录通过已配置的 PostgreSQL 连接运行以下命令。既有实例只应用尚未执行的文件。
+使用独立的新数据库时，先在环境中配置 `DATABASE_URL`，再从仓库根目录运行以下命令。既有实例只应用尚未执行的文件，按版本递增顺序逐个执行。
 
 ```sh
 for migration in migrations/*.sql; do
-  psql -v ON_ERROR_STOP=1 -f "$migration" || break
+  go run ./apps/api migrate "${migration##*/}" || break
 done
 ```
 
